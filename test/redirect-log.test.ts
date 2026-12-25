@@ -1,8 +1,8 @@
 /// <reference path="../node_modules/@cloudflare/vitest-pool-workers/types/cloudflare-test.d.ts" />
 import { describe, it, expect } from 'vitest';
 import { env, runInDurableObject } from 'cloudflare:test';
+import { initSchema } from '../server/durable-objects/redirect-log.migrations';
 import {
-    initSchema,
     type RedirectLog,
     type RedirectLogEntry,
 } from '../server/durable-objects/redirect-log';
