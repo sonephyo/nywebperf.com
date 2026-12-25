@@ -96,8 +96,17 @@ Every matched redirect is logged to a Cloudflare Durable Object (`RedirectLog`) 
 - `redirects(id, timestamp, route_id)` — one row per redirect hit, referencing the route.
 - `variables(id, key, value)` with `UNIQUE(key, value)` — deduplicated captured route parameters.
 - `redirect_variables(redirect_id, variable_id)` — many-to-many join enabling grouping and filtering by any variable.
+- `daily_stats(day, short_url, event_id, source, medium, campaign, hits)` — hit counts per UTC day, updated in the same transaction as the raw rows. Parameters missing from the URL are stored as `''`. Read it with `RedirectLog.stats({ from, to })`.
 
-The schema version is tracked in a `_schema_meta` table in the DO's SQLite store (DO SQLite disallows `PRAGMA user_version`). The DO constructor creates the current schema on a fresh deploy and migrates older schemas forward in place (e.g. the pre-normalization v1 `redirects` table is rewritten into `routes` + `redirects(route_id)`). No manual migration step is required.
+### Schema versions
+
+The Durable Object upgrades its database automatically on startup and keeps existing data. The current version is stored in `_schema_meta`.
+
+| Version | Change |
+|---|---|
+| v1 | Path, rule and destination stored on every `redirects` row |
+| v2 | Moved into `routes`, referenced by `redirects.route_id` |
+| v3 | Added `daily_stats`, filled from existing rows |
 
 ### Deploying
 
