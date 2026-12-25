@@ -31,7 +31,7 @@ const baseEntry: RedirectLogEntry = {
 };
 
 describe('RedirectLog', () => {
-    it('initialises schema and bumps user_version to 2', async () => {
+    it('initialises schema and sets the schema version to 3', async () => {
         const stub = getStub('init-fresh');
         // Force construction.
         await stub.log(baseEntry);
@@ -41,9 +41,9 @@ describe('RedirectLog', () => {
                 "SELECT name FROM sqlite_master WHERE type='table' ORDER BY name",
             )].map((r) => r.name);
             expect(tables).toEqual(expect.arrayContaining([
-                'routes', 'redirects', 'variables', 'redirect_variables',
+                'routes', 'redirects', 'variables', 'redirect_variables', 'daily_stats',
             ]));
-            expect(schemaVersion(state.storage.sql)).toBe(2);
+            expect(schemaVersion(state.storage.sql)).toBe(3);
         });
     });
 
@@ -163,7 +163,7 @@ describe('RedirectLog', () => {
         });
     });
 
-    it('migrates a v1 schema into v2 preserving redirect history', async () => {
+    it('migrates a v1 schema to the current one preserving redirect history', async () => {
         const stub = getStub('migration-v1');
 
         await runInDurableObject(stub, async (_instance, state) => {
@@ -175,6 +175,7 @@ describe('RedirectLog', () => {
             sql.exec('DROP TABLE IF EXISTS variables');
             sql.exec('DROP TABLE IF EXISTS redirects');
             sql.exec('DROP TABLE IF EXISTS routes');
+            sql.exec('DROP TABLE IF EXISTS daily_stats');
             sql.exec('DROP TABLE IF EXISTS _schema_meta');
             sql.exec(`
                 CREATE TABLE redirects (
@@ -215,7 +216,7 @@ describe('RedirectLog', () => {
             // Re-run the initialiser against the seeded v1 state.
             initSchema(sql);
 
-            expect(schemaVersion(sql)).toBe(2);
+            expect(schemaVersion(sql)).toBe(3);
 
             const routes = [...sql.exec<{ path: string; short_url: string; destination_url: string }>(
                 'SELECT path, short_url, destination_url FROM routes ORDER BY path',
@@ -233,9 +234,73 @@ describe('RedirectLog', () => {
             expect(redirects[0]!.route_id).toBe(redirects[1]!.route_id);
             expect(redirects[2]!.route_id).not.toBe(redirects[0]!.route_id);
 
-            // Re-running should be a no-op since user_version is already 2.
+            // Re-running should be a no-op since the version is already 3.
             initSchema(sql);
-            expect(schemaVersion(sql)).toBe(2);
+            expect(schemaVersion(sql)).toBe(3);
+        });
+    });
+
+    describe('daily_stats', () => {
+        const shortUrl = 'e/:eventId/:source?/:medium?/:campaign?';
+        const hit = (timestamp: string, vars: Record<string, string>): RedirectLogEntry => ({
+            timestamp,
+            path: '/e/' + Object.values(vars).join('/'),
+            shortUrl,
+            destinationUrl: `https://www.meetup.com/web-performance-ny/events/${vars.eventId}`,
+            vars,
+        });
+        const tagged = { eventId: '1', source: 'twitter', medium: 'social', campaign: 'launch' };
+
+        // Two tagged hits on one day, then an untagged hit and a plain rule the next day.
+        async function seed(stub: ReturnType<typeof getStub>) {
+            await stub.log(hit('2026-04-20T10:00:00.000Z', tagged));
+            await stub.log(hit('2026-04-20T23:59:59.999Z', tagged));
+            await stub.log(hit('2026-04-21T00:00:00.000Z', { eventId: '1' }));
+            await stub.log({ ...baseEntry, timestamp: '2026-04-21T10:00:00.000Z' });
+        }
+        const untagged = { source: '', medium: '', campaign: '' };
+        const expected = [
+            { day: '2026-04-20', shortUrl, ...tagged, hits: 2 },
+            { day: '2026-04-21', shortUrl, eventId: '1', ...untagged, hits: 1 },
+            { day: '2026-04-21', shortUrl: 'meetup', eventId: '', ...untagged, hits: 1 },
+        ];
+
+        it('counts hits per day, rule and campaign parameters', async () => {
+            const stub = getStub('stats-count');
+            await seed(stub);
+            expect(await stub.stats()).toEqual(expected);
+        });
+
+        it('limits stats to an inclusive day range', async () => {
+            const stub = getStub('stats-range');
+            await seed(stub);
+            expect(await stub.stats({ to: '2026-04-20' })).toEqual(expected.slice(0, 1));
+            expect(await stub.stats({ from: '2026-04-21' })).toEqual(expected.slice(1));
+            expect(await stub.stats({ from: '2026-04-22' })).toEqual([]);
+        });
+
+        it('backfills a v2 database to the same counts, once', async () => {
+            const stub = getStub('stats-backfill');
+            await seed(stub);
+            await runInDurableObject(stub, async (_instance, state) => {
+                const sql = state.storage.sql;
+                sql.exec('DROP TABLE daily_stats');
+                sql.exec("UPDATE _schema_meta SET value = '2' WHERE key = 'version'");
+                initSchema(sql);
+                initSchema(sql);
+                expect(schemaVersion(sql)).toBe(3);
+            });
+            expect(await stub.stats()).toEqual(expected);
+        });
+
+        it('drops the raw row when the daily count fails', async () => {
+            const stub = getStub('stats-atomic');
+            await runInDurableObject(stub, async (instance, state) => {
+                state.storage.sql.exec('DROP TABLE daily_stats');
+                await expect((instance as unknown as RedirectLog).log(baseEntry)).rejects.toThrow(/daily_stats/);
+                const { n } = state.storage.sql.exec<{ n: number }>('SELECT COUNT(*) AS n FROM redirects').one();
+                expect(n).toBe(0);
+            });
         });
     });
 });
