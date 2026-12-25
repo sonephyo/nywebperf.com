@@ -82,14 +82,37 @@ function migrateV1ToV2(sql: SqlStorage): void {
     `);
 }
 
-export function initSchema(sql: SqlStorage): void {
-    if (readSchemaVersion(sql) >= SCHEMA_VERSION) return;
+// v3 adds `daily_stats`. Count the hits logged before it existed.
+function backfillDailyStats(sql: SqlStorage): void {
+    sql.exec(`
+        INSERT INTO daily_stats (day, short_url, event_id, source, medium, campaign, hits)
+        SELECT day, short_url, event_id, source, medium, campaign, COUNT(*)
+        FROM (
+            SELECT
+                substr(r.timestamp, 1, 10) AS day,
+                rt.short_url AS short_url,
+                COALESCE(MAX(CASE WHEN v.key = 'eventId' THEN v.value END), '') AS event_id,
+                COALESCE(MAX(CASE WHEN v.key = 'source' THEN v.value END), '') AS source,
+                COALESCE(MAX(CASE WHEN v.key = 'medium' THEN v.value END), '') AS medium,
+                COALESCE(MAX(CASE WHEN v.key = 'campaign' THEN v.value END), '') AS campaign
+            FROM redirects r
+            JOIN routes rt ON rt.id = r.route_id
+            LEFT JOIN redirect_variables rv ON rv.redirect_id = r.id
+            LEFT JOIN variables v ON v.id = rv.variable_id
+            GROUP BY r.id
+        )
+        GROUP BY day, short_url, event_id, source, medium, campaign
+    `);
+}
 
-    if (hasLegacyRedirectsTable(sql)) {
-        migrateV1ToV2(sql);
-    } else {
-        sql.exec(CURRENT_SCHEMA);
-    }
+export function initSchema(sql: SqlStorage): void {
+    const version = readSchemaVersion(sql);
+    if (version >= SCHEMA_VERSION) return;
+
+    if (hasLegacyRedirectsTable(sql)) migrateV1ToV2(sql);
+    // Every statement is IF NOT EXISTS, so this only adds what is missing.
+    sql.exec(CURRENT_SCHEMA);
+    if (version < 3) backfillDailyStats(sql);
 
     writeSchemaVersion(sql, SCHEMA_VERSION);
 }
