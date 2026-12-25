@@ -1,4 +1,4 @@
-export const SCHEMA_VERSION = 2;
+export const SCHEMA_VERSION = 3;
 
 export const CURRENT_SCHEMA = `
     CREATE TABLE IF NOT EXISTS _schema_meta (
@@ -33,4 +33,14 @@ export const CURRENT_SCHEMA = `
         PRIMARY KEY (redirect_id, variable_id)
     );
     CREATE INDEX IF NOT EXISTS idx_redirect_variables_variable ON redirect_variables(variable_id);
+    CREATE TABLE IF NOT EXISTS daily_stats (
+        day TEXT NOT NULL,
+        short_url TEXT NOT NULL,
+        event_id TEXT NOT NULL,
+        source TEXT NOT NULL,
+        medium TEXT NOT NULL,
+        campaign TEXT NOT NULL,
+        hits INTEGER NOT NULL,
+        PRIMARY KEY (day, short_url, event_id, source, medium, campaign)
+    );
 `;
